@@ -13,6 +13,7 @@ object HydroLive {
     private var store: ProjectStore? = null
     private var sessionId: String? = null
     private var rawGnssWriter: BufferedWriter? = null
+    private var bootId = ""
     private var rawDepthOutput: java.io.OutputStream? = null
     private var settings = EquipmentSettings()
     private var sourceCrs = "UNKNOWN"
@@ -52,7 +53,7 @@ object HydroLive {
     @Synchronized fun gnssSentence(source: String, sentence: String, utc: Long, nanos: Long) {
         if (!gnss.owns(source)) return
         try {
-            rawGnssWriter?.apply { write("$utc,$nanos,${HydroCsv.cell(sentence)}\n"); flush() }
+            rawGnssWriter?.apply { write("$utc,$nanos,${HydroCsv.cell(sentence)},${HydroCsv.cell(bootId)}\n"); flush() }
         } catch (e: Exception) { fail(e) }
         precision.accept(sentence, utc, nanos)
         if (gnss.invalidateForSentence(sentence)) { precision.reset(); return }
@@ -163,6 +164,8 @@ object HydroLive {
         startedUtc = System.currentTimeMillis(); startedNanos = now; stoppedNanos = 0
         val stem = "hydro_${startedUtc}_${java.util.UUID.randomUUID()}"
         val rawFile = File(folder, "$stem.gnss.csv")
+        val boot = BootIdentity.get(c)
+        bootId = boot.id
         val projectStore = ProjectStore.get(c)
         val surveyConfig = SurveyConfig.load(c)
         sourceCrs = surveyConfig.source
@@ -198,6 +201,9 @@ object HydroLive {
             put("offset_sign", "positive downward"); put("pair_tolerance_ms", settings.pairToleranceMillis)
             put("time_basis", "device receipt time; hardware latency not measured")
             put("sounder_raw_bytes_file", sounderRaw); put("gnss_raw_file", rawFile.name)
+            // One process records a whole session (an interrupted session is never resumed),
+            // so this boot ID applies to every row and to every line of the GNSS log.
+            put("boot_id", boot.id.ifEmpty { null } ?: JSONObject.NULL); put("boot_id_source", boot.source)
             put("recording_raw_sounder_bytes_file", "$stem.sounder.bin")
             put("antenna_correction", "none applied; input height reference must match offset reference")
             val qualities = if (isCee) "4 or 5 (RTK FIX/FLOAT, maximum 3 seconds)" else "1–5"
@@ -212,9 +218,9 @@ object HydroLive {
             error = ""
             rawDepthOutput = File(folder, "$stem.sounder.bin").outputStream().buffered()
             rawGnssWriter = rawFile.bufferedWriter()
-            checkNotNull(rawGnssWriter).apply { write("received_utc_ms,elapsed_realtime_ns,raw_sentence\n"); flush() }
+            checkNotNull(rawGnssWriter).apply { write("received_utc_ms,elapsed_realtime_ns,raw_sentence,boot_id\n"); flush() }
             // Preserve the epoch used to open the recording, even if no further GNSS arrives.
-            gnss.latest?.let { rawGnssWriter!!.apply { write("${it.receivedUtcMillis},${it.elapsedNanos},${HydroCsv.cell(it.raw)}\n"); flush() } }
+            gnss.latest?.let { rawGnssWriter!!.apply { write("${it.receivedUtcMillis},${it.elapsedNanos},${HydroCsv.cell(it.raw)},${HydroCsv.cell(bootId)}\n"); flush() } }
             recordingProtocol = current.protocol
             mapProjectId = projectId
             mapTrack.clear()
